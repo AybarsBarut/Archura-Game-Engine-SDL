@@ -24,6 +24,7 @@ struct ScenarioResult {
     double p50Ms = 0.0;
     double p95Ms = 0.0;
     double p99Ms = 0.0;
+    Archura::PhysicsSystem::StepProfile lastProfile{};
 };
 
 double PercentileSorted(const std::vector<double>& sorted, double fraction) {
@@ -104,6 +105,7 @@ ScenarioResult RunGridScenario(const std::string& name,
     }
 
     const std::size_t contactsEnd = physics.GetActiveContactCount();
+    const auto lastProfile = physics.GetLastStepProfile();
     physics.Shutdown();
 
     const double totalMs = std::accumulate(samplesMs.begin(), samplesMs.end(), 0.0);
@@ -119,6 +121,7 @@ ScenarioResult RunGridScenario(const std::string& name,
     result.p50Ms = PercentileSorted(samplesMs, 0.50);
     result.p95Ms = PercentileSorted(samplesMs, 0.95);
     result.p99Ms = PercentileSorted(samplesMs, 0.99);
+    result.lastProfile = lastProfile;
     return result;
 }
 
@@ -142,7 +145,12 @@ int main() {
                   << " mean_ms=" << r.meanMs
                   << " p50_ms=" << r.p50Ms
                   << " p95_ms=" << r.p95Ms
-                  << " p99_ms=" << r.p99Ms << '\n';
+                  << " p99_ms=" << r.p99Ms
+                  << " integrate_ms=" << r.lastProfile.integrateMs
+                  << " broadphase_ms=" << r.lastProfile.broadphaseMs
+                  << " narrow_solver_ms=" << r.lastProfile.narrowphaseSolverMs
+                  << " dispatch_ms=" << r.lastProfile.dispatchMs
+                  << " candidates=" << r.lastProfile.pairCandidates << '\n';
     }
     return 0;
 }

@@ -4,6 +4,7 @@
 #include "CollisionEvent.h"
 
 #include <glm/glm.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
@@ -12,9 +13,22 @@
 namespace Archura {
 
 class Scene;
+class Entity;
+struct BoxCollider;
+struct RigidBody;
+struct Transform;
 
 class PhysicsSystem final {
 public:
+    struct StepProfile {
+        double integrateMs = 0.0;
+        double broadphaseMs = 0.0;
+        double narrowphaseSolverMs = 0.0;
+        double dispatchMs = 0.0;
+        std::size_t proxyCount = 0;
+        std::size_t pairCandidates = 0;
+        std::size_t contactCount = 0;
+    };
     struct CharacterMoveResult {
         glm::vec3 position{0.0f};
         glm::vec3 velocity{0.0f};
@@ -39,11 +53,19 @@ public:
     void ResetRuntimeState() noexcept {
         m_Accumulator = 0.0;
         m_PreviousContacts.clear();
+        m_StepContacts.clear();
+        m_ExitContacts.clear();
+        m_StayFlags.clear();
+        m_Proxies.clear();
+        m_LastStructureVersion = 0;
+        m_HasSkippedInvalidProxy = false;
         m_RenderPoses.clear();
+        m_LastStepProfile = {};
     }
     double GetAccumulator() const noexcept { return m_Accumulator; }
     void ResetRenderPoses() noexcept { m_RenderPoses.clear(); }
     std::size_t GetActiveContactCount() const noexcept { return m_PreviousContacts.size(); }
+    StepProfile GetLastStepProfile() const noexcept { return m_LastStepProfile; }
 
     void SetGravity(const glm::vec3& gravity) noexcept;
     const glm::vec3& GetGravity() const noexcept { return m_Gravity; }
@@ -112,7 +134,12 @@ private:
     struct AABB { glm::vec3 min{0.0f}; glm::vec3 max{0.0f}; };
     struct Proxy {
         EntityHandle handle{};
+        Entity* entity = nullptr;
+        BoxCollider* collider = nullptr;
+        RigidBody* body = nullptr;
+        Transform* transform = nullptr;
         AABB bounds{};
+        float invMass = 0.0f;
         bool trigger = false;
     };
     struct Pair {
@@ -121,9 +148,6 @@ private:
         friend bool operator==(const Pair& lhs, const Pair& rhs) noexcept {
             return lhs.a == rhs.a && lhs.b == rhs.b;
         }
-    };
-    struct PairHash {
-        std::size_t operator()(const Pair& pair) const noexcept;
     };
     struct Contact {
         Pair pair{};
@@ -135,9 +159,9 @@ private:
 
     void Step(float deltaTime);
     void Integrate(float deltaTime);
-    void DetectAndResolve(std::unordered_map<Pair, Contact, PairHash>& stepContacts);
-    void DispatchEvents(std::unordered_map<Pair, Contact, PairHash>&& contacts);
-    std::vector<Proxy> BuildProxies() const;
+    void DetectAndResolve();
+    void DispatchEvents();
+    void UpdateProxies();
     AABB WorldAABB(const Entity& entity, const BoxCollider& collider) const;
     static bool Overlap(const AABB& a, const AABB& b, Contact& contact);
     static bool RayAABB(const glm::vec3& origin, const glm::vec3& direction,
@@ -158,7 +182,14 @@ private:
     double m_Accumulator = 0.0;
     std::uint32_t m_MaxSubsteps = 8;
     bool m_Updating = false;
-    std::unordered_map<Pair, Contact, PairHash> m_PreviousContacts;
+    std::vector<Proxy> m_Proxies;
+    std::uint64_t m_LastStructureVersion = 0;
+    bool m_HasSkippedInvalidProxy = false;
+    std::vector<Contact> m_PreviousContacts;
+    std::vector<Contact> m_StepContacts;
+    std::vector<Contact> m_ExitContacts;
+    std::vector<std::uint8_t> m_StayFlags;
+    StepProfile m_LastStepProfile{};
     CollisionCallback m_OnEnter;
     CollisionCallback m_OnStay;
     CollisionCallback m_OnExit;

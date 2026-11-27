@@ -7,6 +7,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -236,26 +237,32 @@ void ApplyWorldTranslation(Entity& entity, const glm::vec3& translation) {
 }
 } // namespace
 
-std::size_t PhysicsSystem::PairHash::operator()(const Pair& pair) const noexcept {
-    const std::uint64_t a = pair.a.Value();
-    const std::uint64_t b = pair.b.Value();
-    const std::size_t h1 = std::hash<std::uint64_t>{}(a);
-    const std::size_t h2 = std::hash<std::uint64_t>{}(b);
-    return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6U) + (h1 >> 2U));
-}
-
 void PhysicsSystem::Init(Scene* scene) {
     m_Scene = scene;
     m_SceneLifetime = scene ? scene->GetLifetimeToken() : std::weak_ptr<Scene*>{};
     m_RenderPoses.clear();
     m_Accumulator = 0.0;
     m_PreviousContacts.clear();
+    m_StepContacts.clear();
+    m_ExitContacts.clear();
+    m_StayFlags.clear();
+    m_Proxies.clear();
+    m_LastStructureVersion = 0;
+    m_HasSkippedInvalidProxy = false;
+    m_LastStepProfile = {};
 }
 
 void PhysicsSystem::Shutdown() {
     m_RenderPoses.clear();
     m_SceneLifetime.reset();
     m_PreviousContacts.clear();
+    m_StepContacts.clear();
+    m_ExitContacts.clear();
+    m_StayFlags.clear();
+    m_Proxies.clear();
+    m_LastStructureVersion = 0;
+    m_HasSkippedInvalidProxy = false;
+    m_LastStepProfile = {};
     m_Accumulator = 0.0;
     m_Scene = nullptr;
 }
@@ -334,18 +341,30 @@ void PhysicsSystem::Step(float deltaTime) {
         motionSubsteps = std::max(motionSubsteps, std::min(required, m_MaxSubsteps));
     }
 
+    using Clock = std::chrono::steady_clock;
+    m_LastStepProfile = {};
     const float subDelta = deltaTime / static_cast<float>(motionSubsteps);
-    std::unordered_map<Pair, Contact, PairHash> stepContacts;
+    m_StepContacts.clear();
     for (std::uint32_t i = 0; i < motionSubsteps; ++i) {
+        const auto integrateStart = Clock::now();
         Integrate(subDelta);
-        DetectAndResolve(stepContacts);
+        const auto integrateEnd = Clock::now();
+        m_LastStepProfile.integrateMs +=
+            std::chrono::duration<double, std::milli>(integrateEnd - integrateStart).count();
+        DetectAndResolve();
     }
     for (const auto& entityPtr : m_Scene->GetEntities()) {
         if (auto* body = entityPtr->GetComponent<RigidBody>())
             body->force = glm::vec3(0.0f);
     }
     CaptureRenderPoses(false);
-    DispatchEvents(std::move(stepContacts));
+    const auto dispatchStart = Clock::now();
+    DispatchEvents();
+    const auto dispatchEnd = Clock::now();
+    m_LastStepProfile.dispatchMs =
+        std::chrono::duration<double, std::milli>(dispatchEnd - dispatchStart).count();
+    m_LastStepProfile.proxyCount = m_Proxies.size();
+    m_LastStepProfile.contactCount = m_PreviousContacts.size();
 }
 
 void PhysicsSystem::CaptureRenderPoses(bool beforeStep) {
@@ -529,21 +548,69 @@ PhysicsSystem::AABB PhysicsSystem::WorldAABB(const Entity& entity,
     return result;
 }
 
-std::vector<PhysicsSystem::Proxy> PhysicsSystem::BuildProxies() const {
-    std::vector<Proxy> proxies;
-    proxies.reserve(m_Scene->GetEntities().size());
-    for (const auto& entityPtr : m_Scene->GetEntities()) {
-        const auto* collider = entityPtr->GetComponent<BoxCollider>();
-        if (!collider || !entityPtr->GetComponent<Transform>()) continue;
-        const AABB bounds = WorldAABB(*entityPtr, *collider);
-        if (!IsFinite(bounds.min) || !IsFinite(bounds.max)) continue;
-        proxies.push_back(Proxy{entityPtr->GetHandle(), bounds, collider->isTrigger});
-    }
-    std::sort(proxies.begin(), proxies.end(), [](const Proxy& lhs, const Proxy& rhs) {
-        if (lhs.bounds.min.x != rhs.bounds.min.x) return lhs.bounds.min.x < rhs.bounds.min.x;
+void PhysicsSystem::UpdateProxies() {
+    auto proxyLess = [](const Proxy& lhs, const Proxy& rhs) noexcept {
+        if (lhs.bounds.min.x != rhs.bounds.min.x)
+            return lhs.bounds.min.x < rhs.bounds.min.x;
         return lhs.handle.Value() < rhs.handle.Value();
-    });
-    return proxies;
+    };
+
+    const std::uint64_t currentVersion = m_Scene->GetStructureVersion();
+    if (currentVersion != m_LastStructureVersion || m_HasSkippedInvalidProxy) {
+        m_Proxies.clear();
+        m_Proxies.reserve(m_Scene->GetEntities().size());
+        m_HasSkippedInvalidProxy = false;
+        for (const auto& entityPtr : m_Scene->GetEntities()) {
+            auto* collider = entityPtr->GetComponent<BoxCollider>();
+            auto* transform = entityPtr->GetComponent<Transform>();
+            if (!collider || !transform) continue;
+            const AABB bounds = WorldAABB(*entityPtr, *collider);
+            if (!IsFinite(bounds.min) || !IsFinite(bounds.max)) {
+                m_HasSkippedInvalidProxy = true;
+                continue;
+            }
+            auto* body = entityPtr->GetComponent<RigidBody>();
+            m_Proxies.push_back(Proxy{
+                entityPtr->GetHandle(),
+                entityPtr.get(),
+                collider,
+                body,
+                transform,
+                bounds,
+                InverseMass(body),
+                collider->isTrigger
+            });
+        }
+        std::sort(m_Proxies.begin(), m_Proxies.end(), proxyLess);
+        m_LastStructureVersion = currentVersion;
+        return;
+    }
+
+    // Temporal coherence path: refresh bounds/flags in-place and insertion-sort.
+    std::size_t write = 0;
+    for (std::size_t read = 0; read < m_Proxies.size(); ++read) {
+        Proxy proxy = m_Proxies[read];
+        const AABB bounds = WorldAABB(*proxy.entity, *proxy.collider);
+        if (!IsFinite(bounds.min) || !IsFinite(bounds.max)) {
+            m_HasSkippedInvalidProxy = true;
+            continue;
+        }
+        proxy.bounds = bounds;
+        proxy.invMass = InverseMass(proxy.body);
+        proxy.trigger = proxy.collider->isTrigger;
+        m_Proxies[write++] = proxy;
+    }
+    m_Proxies.resize(write);
+
+    for (std::size_t i = 1; i < m_Proxies.size(); ++i) {
+        Proxy key = m_Proxies[i];
+        std::size_t j = i;
+        while (j > 0 && proxyLess(key, m_Proxies[j - 1])) {
+            m_Proxies[j] = m_Proxies[j - 1];
+            --j;
+        }
+        m_Proxies[j] = key;
+    }
 }
 
 bool PhysicsSystem::Overlap(const AABB& a, const AABB& b, Contact& contact) {
@@ -562,32 +629,50 @@ bool PhysicsSystem::Overlap(const AABB& a, const AABB& b, Contact& contact) {
     return true;
 }
 
-void PhysicsSystem::DetectAndResolve(
-    std::unordered_map<Pair, Contact, PairHash>& stepContacts) {
-    const std::vector<Proxy> proxies = BuildProxies();
-    stepContacts.reserve(stepContacts.size() + proxies.size());
+void PhysicsSystem::DetectAndResolve() {
+    using Clock = std::chrono::steady_clock;
+    const auto broadStart = Clock::now();
+    UpdateProxies();
+    const auto broadEnd = Clock::now();
+    m_LastStepProfile.broadphaseMs +=
+        std::chrono::duration<double, std::milli>(broadEnd - broadStart).count();
 
-    // Sweep-and-prune on X; Y/Z are tested only while intervals remain active.
-    for (std::size_t i = 0; i < proxies.size(); ++i) {
-        for (std::size_t j = i + 1; j < proxies.size(); ++j) {
-            if (proxies[j].bounds.min.x > proxies[i].bounds.max.x) break;
-            Entity* entityA = m_Scene->GetEntity(proxies[i].handle);
-            Entity* entityB = m_Scene->GetEntity(proxies[j].handle);
-            if (!entityA || !entityB) continue;
-            auto* bodyA = entityA->GetComponent<RigidBody>();
-            auto* bodyB = entityB->GetComponent<RigidBody>();
-            const float invA = InverseMass(bodyA);
-            const float invB = InverseMass(bodyB);
-            const bool trigger = proxies[i].trigger || proxies[j].trigger;
+    const auto narrowStart = Clock::now();
+    const std::size_t count = m_Proxies.size();
+
+    // Sweep-and-prune on X; static-static non-triggers and Y/Z misses reject early.
+    for (std::size_t i = 0; i < count; ++i) {
+        const Proxy& proxyA = m_Proxies[i];
+        for (std::size_t j = i + 1; j < count; ++j) {
+            const Proxy& proxyB = m_Proxies[j];
+            if (proxyB.bounds.min.x > proxyA.bounds.max.x) break;
+
+            const float invA = proxyA.invMass;
+            const float invB = proxyB.invMass;
+            const bool trigger = proxyA.trigger || proxyB.trigger;
             if (!trigger && invA + invB <= 0.0f) continue;
 
+            if (proxyA.bounds.max.y < proxyB.bounds.min.y ||
+                proxyA.bounds.min.y > proxyB.bounds.max.y ||
+                proxyA.bounds.max.z < proxyB.bounds.min.z ||
+                proxyA.bounds.min.z > proxyB.bounds.max.z) {
+                continue;
+            }
+
+            ++m_LastStepProfile.pairCandidates;
+
+            Entity* entityA = proxyA.entity;
+            Entity* entityB = proxyB.entity;
+            auto* bodyA = proxyA.body;
+            auto* bodyB = proxyB.body;
+            const auto* colliderA = proxyA.collider;
+            const auto* colliderB = proxyB.collider;
+
             Contact contact;
-            const auto* colliderA = entityA->GetComponent<BoxCollider>();
-            const auto* colliderB = entityB->GetComponent<BoxCollider>();
-            const bool rampA = colliderA && colliderA->shape == BoxCollider::Shape::Ramp;
-            const bool rampB = colliderB && colliderB->shape == BoxCollider::Shape::Ramp;
-            const bool sphereA = colliderA && colliderA->shape == BoxCollider::Shape::Sphere;
-            const bool sphereB = colliderB && colliderB->shape == BoxCollider::Shape::Sphere;
+            const bool rampA = colliderA->shape == BoxCollider::Shape::Ramp;
+            const bool rampB = colliderB->shape == BoxCollider::Shape::Ramp;
+            const bool sphereA = colliderA->shape == BoxCollider::Shape::Sphere;
+            const bool sphereB = colliderB->shape == BoxCollider::Shape::Sphere;
             glm::vec3 centerA(0),centerB(0); float radiusA=0,radiusB=0;
             if (sphereA && !WorldSphere(*entityA,*colliderA,centerA,radiusA)) continue;
             if (sphereB && !WorldSphere(*entityB,*colliderB,centerB,radiusB)) continue;
@@ -599,7 +684,7 @@ void PhysicsSystem::DetectAndResolve(
                 contact.penetration=radiusA+radiusB-distance;
                 contact.point=centerA+contact.normal*radiusA;
             } else if (sphereA || sphereB) {
-                const auto& otherBounds=sphereA ? proxies[j].bounds : proxies[i].bounds;
+                const auto& otherBounds=sphereA ? proxyB.bounds : proxyA.bounds;
                 glm::vec3 normal;
                 const bool otherRamp=sphereA ? rampB : rampA;
                 const auto center=sphereA ? centerA : centerB;
@@ -612,7 +697,7 @@ void PhysicsSystem::DetectAndResolve(
             } else if (rampA != rampB) {
                 Entity* rampEntity = rampA ? entityA : entityB;
                 const BoxCollider* rampCollider = rampA ? colliderA : colliderB;
-                const AABB& otherBounds = rampA ? proxies[j].bounds : proxies[i].bounds;
+                const AABB& otherBounds = rampA ? proxyB.bounds : proxyA.bounds;
                 const glm::vec3 otherCenter = (otherBounds.min + otherBounds.max) * 0.5f;
                 const glm::vec3 otherExtent = (otherBounds.max - otherBounds.min) * 0.5f;
                 std::array<ConvexPlane, 6> planes;
@@ -639,18 +724,18 @@ void PhysicsSystem::DetectAndResolve(
                 contact.penetration = penetration;
                 contact.normal = rampA ? outwardNormal : -outwardNormal;
                 contact.point = otherCenter - outwardNormal * (penetration + support);
-            } else if (!Overlap(proxies[i].bounds, proxies[j].bounds, contact)) {
+            } else if (!Overlap(proxyA.bounds, proxyB.bounds, contact)) {
                 continue;
             }
             const glm::vec3 solverNormal = contact.normal;
-            contact.pair = CanonicalPair(proxies[i].handle, proxies[j].handle);
-            if (contact.pair.a != proxies[i].handle) contact.normal = -contact.normal;
+            contact.pair = CanonicalPair(proxyA.handle, proxyB.handle);
+            if (contact.pair.a != proxyA.handle) contact.normal = -contact.normal;
             contact.trigger = trigger;
-            stepContacts.emplace(contact.pair, contact);
+            m_StepContacts.push_back(contact);
             if (trigger) continue;
 
-            auto* transformA = entityA->GetComponent<Transform>();
-            auto* transformB = entityB->GetComponent<Transform>();
+            auto* transformA = proxyA.transform;
+            auto* transformB = proxyB.transform;
             const float inverseMassSum = invA + invB;
             if (!transformA || !transformB || inverseMassSum <= 0.0f) continue;
 
@@ -722,20 +807,52 @@ void PhysicsSystem::DetectAndResolve(
             if (bodyB && inertiaB > 0) bodyB->angularVelocity += inertiaB*glm::cross(armB,tangentImpulse);
         }
     }
+    const auto narrowEnd = Clock::now();
+    m_LastStepProfile.narrowphaseSolverMs +=
+        std::chrono::duration<double, std::milli>(narrowEnd - narrowStart).count();
 }
 
-void PhysicsSystem::DispatchEvents(
-    std::unordered_map<Pair, Contact, PairHash>&& contacts) {
-    std::vector<Contact> ordered;
-    ordered.reserve(contacts.size());
-    for (const auto& item : contacts) ordered.push_back(item.second);
-    std::sort(ordered.begin(), ordered.end(), [](const Contact& lhs, const Contact& rhs) {
+void PhysicsSystem::DispatchEvents() {
+    auto pairLess = [](const Contact& lhs, const Contact& rhs) noexcept {
         if (lhs.pair.a.Value() != rhs.pair.a.Value())
             return lhs.pair.a.Value() < rhs.pair.a.Value();
         return lhs.pair.b.Value() < rhs.pair.b.Value();
-    });
-    for (const Contact& contact : ordered) {
-        const bool existed = m_PreviousContacts.find(contact.pair) != m_PreviousContacts.end();
+    };
+    auto pairEqual = [](const Contact& lhs, const Contact& rhs) noexcept {
+        return lhs.pair == rhs.pair;
+    };
+
+    std::stable_sort(m_StepContacts.begin(), m_StepContacts.end(), pairLess);
+    m_StepContacts.erase(
+        std::unique(m_StepContacts.begin(), m_StepContacts.end(), pairEqual),
+        m_StepContacts.end());
+
+    m_StayFlags.assign(m_StepContacts.size(), 0);
+    m_ExitContacts.clear();
+
+    std::size_t currIdx = 0;
+    std::size_t prevIdx = 0;
+    while (currIdx < m_StepContacts.size() && prevIdx < m_PreviousContacts.size()) {
+        const Contact& curr = m_StepContacts[currIdx];
+        const Contact& prev = m_PreviousContacts[prevIdx];
+        if (pairLess(curr, prev)) {
+            ++currIdx;
+        } else if (pairLess(prev, curr)) {
+            m_ExitContacts.push_back(prev);
+            ++prevIdx;
+        } else {
+            m_StayFlags[currIdx] = 1;
+            ++currIdx;
+            ++prevIdx;
+        }
+    }
+    while (prevIdx < m_PreviousContacts.size()) {
+        m_ExitContacts.push_back(m_PreviousContacts[prevIdx++]);
+    }
+
+    for (std::size_t i = 0; i < m_StepContacts.size(); ++i) {
+        const Contact& contact = m_StepContacts[i];
+        const bool existed = m_StayFlags[i] != 0;
         CollisionEvent event{contact.pair.a, contact.pair.b, contact.point,
                              contact.normal, contact.penetration,
                              existed ? CollisionPhase::Stay : CollisionPhase::Enter,
@@ -749,22 +866,14 @@ void PhysicsSystem::DispatchEvents(
         }
     }
 
-    std::vector<Contact> exits;
-    for (const auto& item : m_PreviousContacts)
-        if (contacts.find(item.first) == contacts.end()) exits.push_back(item.second);
-    std::sort(exits.begin(), exits.end(), [](const Contact& lhs, const Contact& rhs) {
-        if (lhs.pair.a.Value() != rhs.pair.a.Value())
-            return lhs.pair.a.Value() < rhs.pair.a.Value();
-        return lhs.pair.b.Value() < rhs.pair.b.Value();
-    });
-    for (const Contact& contact : exits) {
+    for (const Contact& contact : m_ExitContacts) {
         CollisionEvent event{contact.pair.a, contact.pair.b, contact.point,
                              contact.normal, 0.0f, CollisionPhase::Exit,
                              contact.trigger};
         const CollisionCallback callback = m_OnExit;
         if (callback) callback(event);
     }
-    m_PreviousContacts = std::move(contacts);
+    m_PreviousContacts.swap(m_StepContacts);
 }
 
 bool PhysicsSystem::RayAABB(const glm::vec3& origin, const glm::vec3& direction,

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <vector>
@@ -737,6 +738,119 @@ void TestCharacterPushMassAndOptOut() {
     }
     CHECK(ball->GetComponent<Archura::Transform>()->position.x > 2.3f);
 }
+
+void TestDeterminismBitExact() {
+    auto runSim = []() {
+        Archura::Scene scene("determinism");
+        AddBox(scene, "floor", {0.0f, -1.0f, 0.0f}, {40.0f, 2.0f, 40.0f});
+        AddRamp(scene, "ramp", {4.0f, 0.0f, 0.0f}, {4.0f, 2.0f, 4.0f});
+        auto* trigger = AddBox(scene, "trigger", {0.0f, 1.0f, 0.0f}, {2.0f, 2.0f, 2.0f});
+        trigger->GetComponent<Archura::BoxCollider>()->isTrigger = true;
+
+        std::vector<Archura::Entity*> bodies;
+        for (int i = 0; i < 6; ++i) {
+            auto* ent = scene.CreateEntity("body_" + std::to_string(i));
+            ent->GetComponent<Archura::Transform>()->position = {
+                static_cast<float>(i) * 1.1f - 2.0f, 3.0f + static_cast<float>(i) * 0.4f, 0.25f};
+            auto* col = ent->AddComponent<Archura::BoxCollider>();
+            if (i % 2 == 0) {
+                col->shape = Archura::BoxCollider::Shape::Sphere;
+                col->radius = 0.5f;
+            } else {
+                col->shape = Archura::BoxCollider::Shape::Box;
+                col->size = glm::vec3(1.0f);
+            }
+            auto* body = ent->AddComponent<Archura::RigidBody>();
+            body->mass = 1.0f + static_cast<float>(i) * 0.5f;
+            body->restitution = 0.3f;
+            body->friction = 0.6f;
+            body->velocity = {0.75f, -0.5f, -0.2f};
+            bodies.push_back(ent);
+        }
+
+        Archura::PhysicsSystem physics;
+        physics.Init(&scene);
+        std::vector<std::string> log;
+        physics.SetOnCollisionEnter([&](const Archura::CollisionEvent& e) {
+            log.push_back("E:" + std::to_string(e.entityA.Value()) + ":" + std::to_string(e.entityB.Value()));
+        });
+        physics.SetOnCollisionExit([&](const Archura::CollisionEvent& e) {
+            log.push_back("X:" + std::to_string(e.entityA.Value()) + ":" + std::to_string(e.entityB.Value()));
+        });
+
+        for (int step = 0; step < 120; ++step) {
+            physics.Update(1.0f / 60.0f);
+        }
+
+        struct State {
+            glm::vec3 pos;
+            glm::vec3 rot;
+            glm::vec3 vel;
+            glm::vec3 angVel;
+        };
+        std::vector<State> states;
+        for (auto* ent : bodies) {
+            const auto* t = ent->GetComponent<Archura::Transform>();
+            const auto* b = ent->GetComponent<Archura::RigidBody>();
+            states.push_back({t->position, t->rotation, b->velocity, b->angularVelocity});
+        }
+        return std::make_pair(states, std::make_pair(physics.GetActiveContactCount(), log));
+    };
+
+    const auto runA = runSim();
+    const auto runB = runSim();
+    CHECK(runA.first.size() == runB.first.size());
+    CHECK(runA.second.first == runB.second.first);
+    CHECK(runA.second.second == runB.second.second);
+    if (runA.first.size() == runB.first.size()) {
+        CHECK(std::memcmp(runA.first.data(), runB.first.data(),
+                          runA.first.size() * sizeof(runA.first[0])) == 0);
+    }
+}
+
+void TestPersistentProxyCacheDynamicMutations() {
+    Archura::Scene scene("proxy-mutations");
+    auto* floor = AddBox(scene, "floor", {0.0f, -1.0f, 0.0f}, {20.0f, 2.0f, 20.0f});
+    auto* actor = scene.CreateEntity("actor");
+    actor->GetComponent<Archura::Transform>()->position = {0.0f, 0.25f, 0.0f};
+    auto* body = actor->AddComponent<Archura::RigidBody>();
+    body->useGravity = false;
+    body->mass = 0.0f; // starts defensive static
+
+    Archura::PhysicsSystem physics;
+    physics.Init(&scene);
+    int enterCount = 0;
+    physics.SetOnCollisionEnter([&](const Archura::CollisionEvent&) { ++enterCount; });
+
+    // No collider on actor yet: only floor in proxy list.
+    physics.Update(1.0f / 60.0f);
+    CHECK(physics.GetLastStepProfile().proxyCount == 1);
+    CHECK(enterCount == 0);
+
+    // Add BoxCollider dynamically -> proxy count rises to 2.
+    auto* col = actor->AddComponent<Archura::BoxCollider>();
+    col->size = glm::vec3(1.0f);
+    physics.Update(1.0f / 60.0f);
+    CHECK(physics.GetLastStepProfile().proxyCount == 2);
+    CHECK(enterCount == 0); // static-static non-trigger ignored
+
+    // Make actor dynamic in-place (without structural add/remove) -> collides with floor.
+    body->mass = 1.0f;
+    physics.Update(1.0f / 60.0f);
+    CHECK(enterCount == 1);
+    CHECK(actor->GetComponent<Archura::Transform>()->position.y > 0.25f);
+
+    // Removing collider drops proxy count back to 1.
+    CHECK(actor->RemoveComponent<Archura::BoxCollider>());
+    physics.Update(1.0f / 60.0f);
+    const auto profile = physics.GetLastStepProfile();
+    CHECK(profile.proxyCount == 1);
+    CHECK(std::isfinite(profile.integrateMs) && profile.integrateMs >= 0.0);
+    CHECK(std::isfinite(profile.broadphaseMs) && profile.broadphaseMs >= 0.0);
+    CHECK(std::isfinite(profile.narrowphaseSolverMs) && profile.narrowphaseSolverMs >= 0.0);
+    CHECK(std::isfinite(profile.dispatchMs) && profile.dispatchMs >= 0.0);
+    (void)floor;
+}
 } // namespace
 
 int main() {
@@ -766,6 +880,8 @@ int main() {
     TestSphereRollingAndRampDescent();
     TestSphereScaledParentAndCenterPolicy();
     TestCharacterPushMassAndOptOut();
+    TestDeterminismBitExact();
+    TestPersistentProxyCacheDynamicMutations();
     if (gFailures != 0) {
         std::cerr << gFailures << " physics test(s) failed\n";
         return 1;
