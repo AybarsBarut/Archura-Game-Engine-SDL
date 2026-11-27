@@ -18,6 +18,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ARCHURA_BUILD_MEMORY_BENCHMARKS "Build allocator benchmark executable" OFF)
 option(ARCHURA_BUILD_ECS_BENCHMARKS "Build ECS storage benchmark executable" OFF)
+option(ARCHURA_BUILD_PHYSICS_BENCHMARKS "Build physics system benchmark executable" OFF)
 option(ARCHURA_BUILD_RENDERER_TESTS "Build renderer ownership contract tests" OFF)
 option(ARCHURA_BUILD_ECS_TESTS "Build focused ECS core contract tests" ON)
 option(ARCHURA_BUILD_PHYSICS_TESTS "Build focused physics contract tests" ON)
@@ -26,8 +27,10 @@ option(ARCHURA_OPENAL "Build OpenAL Soft spatial audio support" OFF)
 option(ARCHURA_REQUIRE_SDL_NET "Fail configuration when SDL_net is unavailable" OFF)
 option(ARCHURA_BUILD_STARTUP_TESTS "Enable startup smoke tests (requires a desktop/OpenGL context)" OFF)
 option(ARCHURA_LOOP_TESTS_ONLY "Build SDK-free game loop contracts only" OFF)
+option(ARCHURA_HEADLESS_ONLY "Build headless server, net client, and SDK-free native contracts only" OFF)
 option(ARCHURA_BUILD_LOOP_BENCHMARK "Build the synthetic game loop benchmark" OFF)
 option(ARCHURA_BUILD_RUNTIME "Build ArchuraEngine and stage its Mono runtime" ON)
+set(ARCHURA_SANITIZER "" CACHE STRING "Optional Clang/GCC sanitizer list (e.g. address,undefined or thread)")
 
 # Keep this path before SDL/OpenGL/Mono discovery. It tests the production loop,
 # not a duplicate implementation, on machines without the runtime SDKs.
@@ -45,9 +48,17 @@ endif()
 if(ARCHURA_LOOP_TESTS_ONLY)
     return()
 endif()
+if(ARCHURA_HEADLESS_ONLY AND ARCHURA_BUILD_STARTUP_TESTS)
+    message(FATAL_ERROR "ARCHURA_BUILD_STARTUP_TESTS cannot be enabled with ARCHURA_HEADLESS_ONLY=ON")
+endif()
+if(ARCHURA_HEADLESS_ONLY)
+    set(ARCHURA_BUILD_RUNTIME OFF)
+endif()
 if(ARCHURA_BUILD_STARTUP_TESTS AND NOT ARCHURA_BUILD_RUNTIME)
     message(FATAL_ERROR "ARCHURA_BUILD_STARTUP_TESTS requires ARCHURA_BUILD_RUNTIME=ON")
 endif()
+
+find_package(Threads REQUIRED)
 
 # Force MSVC Runtime to be Dynamic (DLL) to avoid LIBCMT conflicts
 if(MSVC)
@@ -74,11 +85,23 @@ else()
     # Keep Debug numerics and portability intact. Fast-math can turn malformed
     # input into undefined behaviour; native CPU tuning also makes binaries
     # unusable on older/other machines. Apply only safe optimizations to Release.
-    add_compile_options(
-        $<$<CONFIG:Release>:-O3>
-        $<$<CONFIG:Release>:-flto>
-    )
+    if(ARCHURA_SANITIZER)
+        add_compile_options("-fsanitize=${ARCHURA_SANITIZER}" -fno-omit-frame-pointer)
+        add_link_options("-fsanitize=${ARCHURA_SANITIZER}")
+        add_compile_options($<$<CONFIG:Release>:-O2>)
+    else()
+        add_compile_options(
+            $<$<CONFIG:Release>:-O3>
+            $<$<CONFIG:Release>:-flto>
+        )
+    endif()
 endif()
+
+function(archura_apply_warnings target_name)
+    if(NOT MSVC)
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
 
 # Output Directories
 # Config-specific variables override the default so MSVC multi-config generator
@@ -95,6 +118,10 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_DEBUG        ${CMAKE_BINARY_DIR}/lib/Debug)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE      ${CMAKE_BINARY_DIR}/lib/Release)
 
 # Dependencies
+set(ARCHURA_SDL_NET_TARGET "")
+set(ARCHURA_NATIVE_NETWORK_ENABLED FALSE)
+
+if(NOT ARCHURA_HEADLESS_ONLY)
 find_package(OpenGL REQUIRED)
 
 # SDL2 Setup
@@ -129,7 +156,6 @@ message(STATUS "Using SDL2 from: ${SDL2_BasePath}")
 # SDL_net is optional at configure time so the engine and protocol tests remain
 # buildable from source archives that do not bundle the SDK. Runtime networking
 # explicitly reports Unavailable unless this backend is present.
-set(ARCHURA_SDL_NET_TARGET "")
 set(SDL2_NET_BASE_PATH "${CMAKE_SOURCE_DIR}/external/SDL2_net")
 find_path(SDL2_NET_INCLUDE_DIR
     NAMES SDL_net.h SDL2/SDL_net.h
@@ -146,6 +172,7 @@ if(SDL2_NET_INCLUDE_DIR AND SDL2_NET_LIBRARY)
         INTERFACE_INCLUDE_DIRECTORIES "${SDL2_NET_INCLUDE_DIR}"
     )
     set(ARCHURA_SDL_NET_TARGET ArchuraSDL2Net)
+    set(ARCHURA_NATIVE_NETWORK_ENABLED TRUE)
     message(STATUS "SDL_net backend enabled: ${SDL2_NET_LIBRARY}")
 elseif(ARCHURA_REQUIRE_SDL_NET)
     message(FATAL_ERROR
@@ -193,6 +220,11 @@ target_include_directories(ufbx PUBLIC external/ufbx)
 # fast_obj (OBJ Loader)
 add_library(fast_obj external/fast_obj/fast_obj.c)
 target_include_directories(fast_obj PUBLIC external/fast_obj)
+else()
+    # Headless builds use native OS sockets directly (POSIX on Unix, Winsock on Windows)
+    # without requiring bundled SDL2/OpenGL/Mono SDKs.
+    set(ARCHURA_NATIVE_NETWORK_ENABLED TRUE)
+endif()
 
 # Engine Sources (Shared between client and server)
 # Currently minimal - server will have its own game logic
@@ -448,39 +480,49 @@ add_executable(ArchuraServer
 target_include_directories(ArchuraServer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/external/glm
-    ${SDL2_INCLUDE_DIR}
 )
+if(NOT ARCHURA_HEADLESS_ONLY)
+    target_include_directories(ArchuraServer PRIVATE ${SDL2_INCLUDE_DIR})
+endif()
+archura_apply_warnings(ArchuraServer)
 
-# Server only needs network libraries
-target_link_libraries(ArchuraServer PRIVATE
-    ws2_32
-)
+# Server only needs network/thread libraries
+if(WIN32)
+    target_link_libraries(ArchuraServer PRIVATE ws2_32)
+elseif(UNIX)
+    target_link_libraries(ArchuraServer PRIVATE Threads::Threads)
+endif()
 
-if(ARCHURA_SDL_NET_TARGET)
-    target_link_libraries(ArchuraServer PRIVATE SDL2 ${ARCHURA_SDL_NET_TARGET})
+if(ARCHURA_NATIVE_NETWORK_ENABLED)
     target_compile_definitions(ArchuraServer PRIVATE ARCHURA_HAS_SDL_NET=1)
     add_executable(ArchuraNetClient src/client/network_client_main.cpp ${SHARED_SOURCES})
     target_include_directories(ArchuraNetClient PRIVATE src external/glm)
-    target_link_libraries(ArchuraNetClient PRIVATE SDL2 ${ARCHURA_SDL_NET_TARGET})
     if(WIN32)
         target_link_libraries(ArchuraNetClient PRIVATE ws2_32)
+    elseif(UNIX)
+        target_link_libraries(ArchuraNetClient PRIVATE Threads::Threads)
     endif()
     target_compile_definitions(ArchuraNetClient PRIVATE ARCHURA_HAS_SDL_NET=1)
-    # Executables must carry the transport backend; do not rely on developer PATH.
-    set(network_targets ArchuraServer ArchuraNetClient)
-    if(ARCHURA_BUILD_RUNTIME)
-        list(APPEND network_targets ArchuraEngine)
+    archura_apply_warnings(ArchuraNetClient)
+    if(ARCHURA_SDL_NET_TARGET)
+        target_link_libraries(ArchuraServer PRIVATE SDL2 ${ARCHURA_SDL_NET_TARGET})
+        target_link_libraries(ArchuraNetClient PRIVATE SDL2 ${ARCHURA_SDL_NET_TARGET})
+        # Executables must carry the transport backend; do not rely on developer PATH.
+        set(network_targets ArchuraServer ArchuraNetClient)
+        if(ARCHURA_BUILD_RUNTIME)
+            list(APPEND network_targets ArchuraEngine)
+        endif()
+        foreach(network_target IN LISTS network_targets)
+            add_custom_command(TARGET ${network_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${network_target}>/licenses"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL2_NET_BASE_PATH}/LICENSE.txt"
+                    "$<TARGET_FILE_DIR:${network_target}>/licenses/SDL2_net.txt"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${SDL2_NET_BASE_PATH}/lib/x64/SDL2_net.dll" "$<TARGET_FILE_DIR:${network_target}>/SDL2_net.dll"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${SDL2_BasePath}/lib/x64/SDL2.dll" "$<TARGET_FILE_DIR:${network_target}>/SDL2.dll")
+        endforeach()
     endif()
-    foreach(network_target IN LISTS network_targets)
-        add_custom_command(TARGET ${network_target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${network_target}>/licenses"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL2_NET_BASE_PATH}/LICENSE.txt"
-                "$<TARGET_FILE_DIR:${network_target}>/licenses/SDL2_net.txt"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${SDL2_NET_BASE_PATH}/lib/x64/SDL2_net.dll" "$<TARGET_FILE_DIR:${network_target}>/SDL2_net.dll"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${SDL2_BasePath}/lib/x64/SDL2.dll" "$<TARGET_FILE_DIR:${network_target}>/SDL2.dll")
-    endforeach()
 endif()
 
 include(cmake/NativeValidation.cmake)
@@ -488,6 +530,7 @@ include(cmake/NativeValidation.cmake)
 # ============================================
 # LAUNCHER EXECUTABLE (ArchuraLauncher)
 # ============================================
+if(NOT ARCHURA_HEADLESS_ONLY)
 add_executable(ArchuraLauncher
     src/launcher/Launcher.cpp
     src/rendering/GraphicsAPI.cpp
@@ -500,6 +543,7 @@ target_include_directories(ArchuraLauncher PRIVATE
 # Launcher only needs standard OS libraries
 if(WIN32)
     target_link_libraries(ArchuraLauncher PRIVATE User32 Shell32)
+endif()
 endif()
 
 # Copy server config template

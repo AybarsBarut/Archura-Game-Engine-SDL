@@ -5,7 +5,7 @@ if(BUILD_TESTING)
     add_executable(ArchuraPendingSendQueueTests tests/network/PendingSendQueueTests.cpp)
     target_include_directories(ArchuraPendingSendQueueTests PRIVATE src)
     add_test(NAME Archura.Network.PendingSendQueue COMMAND ArchuraPendingSendQueueTests)
-    if(ARCHURA_SDL_NET_TARGET)
+    if(ARCHURA_NATIVE_NETWORK_ENABLED)
         add_executable(ArchuraNetworkConnectionTests
             tests/network/NetworkConnectionTests.cpp
             src/network/NetworkManager.cpp src/network/NetworkProtocol.cpp
@@ -14,7 +14,10 @@ if(BUILD_TESTING)
         target_compile_definitions(ArchuraNetworkConnectionTests PRIVATE ARCHURA_HAS_SDL_NET=1)
         if(WIN32)
             target_link_libraries(ArchuraNetworkConnectionTests PRIVATE ws2_32)
+        elseif(UNIX)
+            target_link_libraries(ArchuraNetworkConnectionTests PRIVATE Threads::Threads)
         endif()
+        archura_apply_warnings(ArchuraNetworkConnectionTests)
         add_test(NAME Archura.Network.Connection COMMAND ArchuraNetworkConnectionTests)
         set_tests_properties(Archura.Network.Connection PROPERTIES RUN_SERIAL TRUE)
         add_executable(ArchuraNetworkBackpressureTests
@@ -25,7 +28,10 @@ if(BUILD_TESTING)
         target_compile_definitions(ArchuraNetworkBackpressureTests PRIVATE ARCHURA_HAS_SDL_NET=1)
         if(WIN32)
             target_link_libraries(ArchuraNetworkBackpressureTests PRIVATE ws2_32)
+        elseif(UNIX)
+            target_link_libraries(ArchuraNetworkBackpressureTests PRIVATE Threads::Threads)
         endif()
+        archura_apply_warnings(ArchuraNetworkBackpressureTests)
     endif()
     add_executable(ArchuraWeaponSerializationTests tests/WeaponSerializationTests.cpp)
     target_include_directories(ArchuraWeaponSerializationTests PRIVATE src external/glm)
@@ -38,6 +44,10 @@ if(BUILD_TESTING)
     add_executable(ArchuraProjectDirectoryCacheTests
         tests/ProjectDirectoryCacheTests.cpp src/editor/ProjectDirectoryCache.cpp)
     target_include_directories(ArchuraProjectDirectoryCacheTests PRIVATE src)
+    if(UNIX)
+        target_link_libraries(ArchuraProjectDirectoryCacheTests PRIVATE Threads::Threads)
+    endif()
+    archura_apply_warnings(ArchuraProjectDirectoryCacheTests)
     add_test(NAME Archura.Editor.ProjectDirectoryCache COMMAND ArchuraProjectDirectoryCacheTests)
 
     add_executable(ArchuraSceneViewportTests tests/SceneViewportTests.cpp)
@@ -76,12 +86,14 @@ if(BUILD_TESTING)
     target_include_directories(ArchuraTransformUndoTests PRIVATE src external/glm)
     add_test(NAME Archura.Editor.TransformUndo COMMAND ArchuraTransformUndoTests)
 
+    if(NOT ARCHURA_HEADLESS_ONLY)
     add_executable(ArchuraMeshIdentityTests
         tests/MeshIdentityTests.cpp src/rendering/Mesh.cpp
         src/rendering/Shader.cpp src/core/Logger.cpp)
     target_include_directories(ArchuraMeshIdentityTests PRIVATE src external/glm external/glad/include)
     target_link_libraries(ArchuraMeshIdentityTests PRIVATE glad ufbx fast_obj)
     add_test(NAME Archura.Rendering.MeshIdentity COMMAND ArchuraMeshIdentityTests)
+    endif()
 
     add_executable(ArchuraGraphicsAPISelectionTests
         tests/GraphicsAPISelectionTests.cpp
@@ -97,6 +109,7 @@ if(BUILD_TESTING)
     target_include_directories(ArchuraDirectionalShadowTests PRIVATE src external/glm)
     add_test(NAME Archura.Rendering.DirectionalShadow COMMAND ArchuraDirectionalShadowTests)
 
+    if(NOT ARCHURA_HEADLESS_ONLY)
     add_executable(ArchuraDevConsoleInputTests
         tests/DevConsoleInputTests.cpp src/game/DevConsole.cpp
         src/core/DeveloperConsole.cpp src/core/ConsoleCommand.cpp src/input/Input.cpp)
@@ -151,6 +164,7 @@ if(BUILD_TESTING)
         ${SDL2_INCLUDE_DIR}
     )
     add_test(NAME Archura.Weapon.Progression COMMAND ArchuraWeaponProgressionTests)
+    endif()
 
     add_executable(ArchuraJobSystemTests
         tests/JobSystemTests.cpp
@@ -159,6 +173,10 @@ if(BUILD_TESTING)
     target_include_directories(ArchuraJobSystemTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    if(UNIX)
+        target_link_libraries(ArchuraJobSystemTests PRIVATE Threads::Threads)
+    endif()
+    archura_apply_warnings(ArchuraJobSystemTests)
     add_test(NAME Archura.Core.JobSystem COMMAND ArchuraJobSystemTests)
     add_test(NAME Archura.Core.JobSystem.EnqueueFailure COMMAND ArchuraJobSystemTests enqueue-failure)
     add_test(NAME Archura.Core.JobSystem.WorkerCopy COMMAND ArchuraJobSystemTests worker-copy)
@@ -168,6 +186,7 @@ if(BUILD_TESTING)
         Archura.Core.JobSystem.WorkerCopy Archura.Core.JobSystem.InitFailure
         PROPERTIES LABELS "contract;jobs" TIMEOUT 30)
 
+    if(NOT ARCHURA_HEADLESS_ONLY)
     add_executable(ArchuraProjectSerializerTests
         tests/ProjectSerializerTests.cpp
         src/core/ProjectSerializer.cpp
@@ -197,6 +216,7 @@ if(BUILD_TESTING)
     target_include_directories(ArchuraGameSaveManagerTests PRIVATE src external/glm external/stb external/imgui ${SDL2_INCLUDE_DIR})
     target_link_libraries(ArchuraGameSaveManagerTests PRIVATE glad ufbx fast_obj imgui SDL2)
     add_test(NAME Archura.Core.GameSaveManager COMMAND ArchuraGameSaveManagerTests)
+    endif()
 
     add_executable(ArchuraServerConfigTests
         tests/ServerConfigTests.cpp
@@ -207,6 +227,7 @@ if(BUILD_TESTING)
     )
     add_test(NAME Archura.Network.ServerConfig COMMAND ArchuraServerConfigTests)
 
+    if(NOT ARCHURA_HEADLESS_ONLY)
     add_executable(ArchuraGameplayScrollTests
         tests/GameplayScrollTests.cpp
         src/game/FPSController.cpp
@@ -230,6 +251,7 @@ if(BUILD_TESTING)
         ${SDL2_INCLUDE_DIR}
     )
     add_test(NAME Archura.Input.MouseButtons COMMAND ArchuraInputMouseButtonTests)
+    endif()
 
     add_executable(ArchuraFrameTelemetryTests
         tests/FrameTelemetryTests.cpp
@@ -302,6 +324,21 @@ if(ARCHURA_BUILD_ECS_BENCHMARKS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/external/glm
     )
+endif()
+
+if(ARCHURA_BUILD_PHYSICS_BENCHMARKS)
+    add_executable(ArchuraPhysicsBenchmark
+        benchmarks/PhysicsBenchmark.cpp
+        src/ecs/Component.cpp
+        src/ecs/Entity.cpp
+        src/game/PhysicsSystem.cpp
+    )
+
+    target_include_directories(ArchuraPhysicsBenchmark PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/external/glm
+    )
+    archura_apply_warnings(ArchuraPhysicsBenchmark)
 endif()
 
 if(BUILD_TESTING AND ARCHURA_BUILD_RENDERER_TESTS)
@@ -386,7 +423,7 @@ if(BUILD_TESTING)
         set_tests_properties(Archura.Network.ServerConfigProcess PROPERTIES
             LABELS "network;integration" TIMEOUT 30 RUN_SERIAL TRUE)
     endif()
-    if(Python3_Interpreter_FOUND AND ARCHURA_SDL_NET_TARGET)
+    if(Python3_Interpreter_FOUND AND ARCHURA_NATIVE_NETWORK_ENABLED)
         add_test(NAME Archura.Network.Backpressure
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/network/NetworkBackpressureProcessTests.py"
                 --fixture "$<TARGET_FILE:ArchuraNetworkBackpressureTests>")

@@ -51,6 +51,57 @@
         "ARCHURA_BUILD_STARTUP_TESTS": "OFF",
         "ARCHURA_REQUIRE_SDL_NET": "ON"
       }
+    },
+    {
+      "name": "linux-headless-debug",
+      "displayName": "Linux Headless Server & Contracts (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-headless-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ARCHURA_HEADLESS_ONLY": "ON",
+        "ARCHURA_BUILD_RUNTIME": "OFF",
+        "BUILD_TESTING": "ON",
+        "ARCHURA_BUILD_ECS_TESTS": "ON",
+        "ARCHURA_BUILD_PHYSICS_TESTS": "ON",
+        "ARCHURA_BUILD_RENDERER_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-headless-release",
+      "inherits": "linux-headless-debug",
+      "displayName": "Linux Headless Server & Contracts (Release)",
+      "binaryDir": "${sourceDir}/build/linux-headless-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-asan-ubsan",
+      "inherits": "linux-headless-debug",
+      "displayName": "Linux Headless Contracts (Clang ASan+UBSan)",
+      "binaryDir": "${sourceDir}/build/linux-asan-ubsan",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-18",
+        "CMAKE_CXX_COMPILER": "clang++-18",
+        "ARCHURA_SANITIZER": "address,undefined"
+      }
+    },
+    {
+      "name": "linux-tsan",
+      "inherits": "linux-headless-debug",
+      "displayName": "Linux Headless Contracts (Clang TSan)",
+      "binaryDir": "${sourceDir}/build/linux-tsan",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-18",
+        "CMAKE_CXX_COMPILER": "clang++-18",
+        "ARCHURA_SANITIZER": "thread"
+      }
     }
   ],
   "buildPresets": [
@@ -100,6 +151,26 @@
       "name": "contracts-release",
       "configurePreset": "windows-contracts",
       "configuration": "Release",
+      "jobs": 4
+    },
+    {
+      "name": "linux-headless-debug",
+      "configurePreset": "linux-headless-debug",
+      "jobs": 4
+    },
+    {
+      "name": "linux-headless-release",
+      "configurePreset": "linux-headless-release",
+      "jobs": 4
+    },
+    {
+      "name": "linux-asan-ubsan",
+      "configurePreset": "linux-asan-ubsan",
+      "jobs": 4
+    },
+    {
+      "name": "linux-tsan",
+      "configurePreset": "linux-tsan",
       "jobs": 4
     }
   ],
@@ -167,6 +238,46 @@
       "name": "contracts-release",
       "configurePreset": "windows-contracts",
       "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-headless-debug",
+      "configurePreset": "linux-headless-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-headless-release",
+      "configurePreset": "linux-headless-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-asan-ubsan",
+      "configurePreset": "linux-asan-ubsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-tsan",
+      "configurePreset": "linux-tsan",
       "output": {
         "outputOnFailure": true
       },
