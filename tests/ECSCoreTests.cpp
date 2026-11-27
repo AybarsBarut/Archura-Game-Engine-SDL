@@ -301,6 +301,58 @@ void TestRigidBodyStorageRoundTrip() {
   CHECK(copy.continuous == body.continuous);
 }
 
+void TestWorldTransformCacheConsistency() {
+  Archura::Scene scene("transform-cache");
+  auto *grandparent = scene.CreateEntity("grandparent");
+  auto *parent = scene.CreateEntity("parent");
+  auto *child = scene.CreateEntity("child");
+  CHECK(parent->TrySetParent(grandparent));
+  CHECK(child->TrySetParent(parent));
+
+  grandparent->GetComponent<Archura::Transform>()->position = {1.0f, 2.0f, 3.0f};
+  parent->GetComponent<Archura::Transform>()->position = {4.0f, 0.0f, 0.0f};
+  child->GetComponent<Archura::Transform>()->position = {0.0f, 5.0f, 0.0f};
+
+  glm::mat4 world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x - 5.0f) < 1e-4f);
+  CHECK(std::fabs(world[3].y - 7.0f) < 1e-4f);
+  CHECK(std::fabs(world[3].z - 3.0f) < 1e-4f);
+
+  // Cached hit then ancestor mutation invalidates descendant
+  world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x - 5.0f) < 1e-4f);
+
+  grandparent->GetComponent<Archura::Transform>()->position.x = 10.0f;
+  world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x - 14.0f) < 1e-4f);
+
+  parent->GetComponent<Archura::Transform>()->rotation.z = 90.0f;
+  world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x - 9.0f) < 1e-3f);
+  CHECK(std::fabs(world[3].y - 2.0f) < 1e-3f);
+
+  // Detach from parent updates world transform immediately
+  CHECK(child->TrySetParent(nullptr));
+  world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x - 0.0f) < 1e-4f);
+  CHECK(std::fabs(world[3].y - 5.0f) < 1e-4f);
+
+  // Removing Transform falls back to identity
+  CHECK(child->RemoveComponent<Archura::Transform>());
+  world = child->GetWorldTransform();
+  CHECK(std::fabs(world[3].x) < 1e-4f && std::fabs(world[3].y) < 1e-4f);
+
+  // NaN transform must never match cached values spuriously
+  auto *nanEntity = scene.CreateEntity("nan");
+  nanEntity->GetComponent<Archura::Transform>()->position.x =
+      std::numeric_limits<float>::quiet_NaN();
+  const glm::mat4 nanWorld = nanEntity->GetWorldTransform();
+  CHECK(std::isnan(nanWorld[3].x));
+  nanEntity->GetComponent<Archura::Transform>()->position.x = 3.0f;
+  const glm::mat4 recovered = nanEntity->GetWorldTransform();
+  CHECK(std::fabs(recovered[3].x - 3.0f) < 1e-4f);
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +374,7 @@ int main() {
   TestSparseSetTickets();
   TestTransformStorageContracts();
   TestRigidBodyStorageRoundTrip();
+  TestWorldTransformCacheConsistency();
 
   if (g_Failures != 0) {
     std::cerr << g_Failures << " ECS core test(s) failed\n";

@@ -1,6 +1,6 @@
 # ADR-0003: Network Transport Split (Unreliable State Channel + Reliable Control Channel)
 
-- **Status:** Proposed (Awaiting Approval)
+- **Status:** Accepted (2026-11-27)
 - **Date:** 2026-11-27
 - **Scope:** `src/network/NativeSocket.h`, `src/network/NativeSocket.cpp`, `src/network/NetworkProtocol.h`, `src/network/NetworkManager.cpp`, `src/network/AuthoritativeWorld.cpp`, `src/server/server_main.cpp`
 

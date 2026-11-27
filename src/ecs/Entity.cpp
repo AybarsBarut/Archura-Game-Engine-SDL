@@ -80,6 +80,7 @@ bool Entity::TrySetParent(Entity *parent) {
                    siblings.end());
   }
   m_Parent = parent;
+  InvalidateWorldTransformCache();
   return true;
 }
 
@@ -91,17 +92,63 @@ void Entity::DetachHierarchy() noexcept {
     m_Parent = nullptr;
   }
   for (Entity *child : m_Children) {
-    if (child && child->m_Parent == this)
+    if (child && child->m_Parent == this) {
       child->m_Parent = nullptr;
+      child->InvalidateWorldTransformCache();
+    }
   }
   m_Children.clear();
+  InvalidateWorldTransformCache();
+}
+
+void Entity::NotifySceneComponentChanged() noexcept {
+  InvalidateWorldTransformCache();
+  if (m_Owner)
+    m_Owner->BumpStructureVersion();
 }
 
 glm::mat4 Entity::GetWorldTransform() const {
   const auto *transform = GetComponent<Transform>();
-  const glm::mat4 model =
-      transform ? transform->GetModelMatrix() : glm::mat4(1.0f);
-  return m_Parent ? m_Parent->GetWorldTransform() * model : model;
+  const bool hasTransform = transform != nullptr;
+  const bool localMatches =
+      m_CachedValid && (hasTransform == m_CachedHasTransform) &&
+      (!hasTransform || (transform->position == m_CachedPosition &&
+                         transform->rotation == m_CachedRotation &&
+                         transform->scale == m_CachedScale));
+
+  if (!localMatches) {
+    m_CachedLocal = hasTransform ? transform->GetModelMatrix() : glm::mat4(1.0f);
+    m_CachedHasTransform = hasTransform;
+    if (hasTransform) {
+      m_CachedPosition = transform->position;
+      m_CachedRotation = transform->rotation;
+      m_CachedScale = transform->scale;
+    }
+  }
+
+  if (!m_Parent) {
+    if (localMatches && m_CachedParent == nullptr)
+      return m_CachedWorld;
+    m_CachedWorld = m_CachedLocal;
+    m_CachedParent = nullptr;
+    m_CachedParentVersion = 0;
+    ++m_CachedWorldVersion;
+    m_CachedValid = true;
+    return m_CachedWorld;
+  }
+
+  const glm::mat4 parentWorld = m_Parent->GetWorldTransform();
+  const uint64_t parentVersion = m_Parent->m_CachedWorldVersion;
+  if (localMatches && m_CachedParent == m_Parent &&
+      m_CachedParentVersion == parentVersion)
+    return m_CachedWorld;
+
+  m_CachedWorld = parentWorld * m_CachedLocal;
+  m_CachedParent = m_Parent;
+  m_CachedParentVersion = parentVersion;
+  ++m_CachedWorldVersion;
+  m_CachedValid = true;
+  return m_CachedWorld;
 }
 
 Scene::Scene(std::string name)
@@ -134,6 +181,7 @@ Entity *Scene::CreateEntity(const std::string &name) {
     throw;
   }
   ++m_NextEntityID;
+  BumpStructureVersion();
   return result;
 }
 
@@ -184,6 +232,7 @@ bool Scene::CommitEntityReplacement(const std::vector<EntityHandle>& replaced,
     GetEntity(staged[i])->m_PersistentID.swap(preparedIDs[i]);
   static_assert(noexcept(m_PersistentIndex.swap(finalIndex)), "Scene identity commit must not throw");
   m_PersistentIndex.swap(finalIndex);
+  BumpStructureVersion();
   return true;
 }
 
@@ -321,7 +370,10 @@ bool Scene::CommitEntityEdit(const std::vector<EntityHandle>& replaced,
   if (!CommitEntityReplacement(replaced, staged, persistentIDs)) return false;
 
   // After destruction starts there is no allocation, validation or failure path.
-  for (auto& node : nodes) node.entity->m_Parent = node.parent;
+  for (auto& node : nodes) {
+    node.entity->m_Parent = node.parent;
+    node.entity->InvalidateWorldTransformCache();
+  }
   for (auto& node : nodes) node.entity->m_Children.swap(node.children);
   for (auto& entity : m_Entities) {
     const auto found = indices.find(entity.get());
@@ -329,6 +381,7 @@ bool Scene::CommitEntityEdit(const std::vector<EntityHandle>& replaced,
     orderedEntities[slots[found->second]] = std::move(entity);
   }
   m_Entities.swap(orderedEntities);
+  BumpStructureVersion();
   return true;
 }
 
@@ -368,6 +421,7 @@ bool Scene::DestroyEntityImmediate(EntityHandle handle) noexcept {
   m_PersistentIndex.erase(target->GetPersistentID());
   m_EntityIndex.erase(indexed);
   m_Entities.erase(it);
+  BumpStructureVersion();
   return true;
 }
 

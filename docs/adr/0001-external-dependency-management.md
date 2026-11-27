@@ -1,6 +1,6 @@
 # ADR-0001: External Dependency Management Strategy
 
-- **Status:** Proposed (Awaiting Approval)
+- **Status:** Accepted (2026-11-27)
 - **Date:** 2026-11-27
 - **Scope:** `external/`, `CMakeLists.txt`, `cmake/dependency-pins.json`, `tools/check_build_dependencies.py`
 

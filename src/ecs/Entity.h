@@ -2,6 +2,7 @@
 
 #include "Component.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,18 @@ using EntityID = uint32_t;
 using EntityGeneration = uint32_t;
 
 class Scene;
+
+namespace Detail {
+inline size_t NextComponentTypeID() noexcept {
+  static std::atomic<size_t> nextId{0};
+  return nextId.fetch_add(1, std::memory_order_relaxed);
+}
+
+template <typename T> inline size_t ComponentTypeID() noexcept {
+  static const size_t id = NextComponentTypeID();
+  return id;
+}
+} // namespace Detail
 
 // Persistent identities describe the final graph, including entities staged
 // with temporary identities. An unspecified sibling position appends the child.
@@ -88,7 +101,7 @@ public:
   void SetOwnership(EntityOwnership ownership) noexcept { m_Ownership = ownership; }
   bool IsEngineOwned() const noexcept { return m_Ownership == EntityOwnership::Engine; }
 
-  size_t GetComponentCount() const noexcept { return m_Components.size(); }
+  size_t GetComponentCount() const noexcept { return m_ComponentCount; }
 
   // Hierarchy is non-owning. Cycles, self-parenting and duplicate children are
   // rejected. The Scene owns all Entity lifetimes.
@@ -102,34 +115,37 @@ public:
   template <typename T, typename... Args> T *AddComponent(Args &&...args) {
     static_assert(std::is_base_of<Component, T>::value,
                   "ECS components must derive from Archura::Component");
-    const std::type_index type = typeid(T);
-    const auto existing = m_Components.find(type);
-    if (existing != m_Components.end())
-      return static_cast<T *>(existing->second.get());
+    const size_t id = Detail::ComponentTypeID<T>();
+    if (id < m_Components.size() && m_Components[id])
+      return static_cast<T *>(m_Components[id].get());
 
-    // Construct before mutating the map. If construction or insertion throws,
-    // the entity remains unchanged (strong exception guarantee).
+    // Construct and grow storage before mutating component state so allocation
+    // failure leaves the entity unchanged (strong exception guarantee).
     auto component = std::make_unique<T>(std::forward<Args>(args)...);
+    if (id >= m_Components.size())
+      m_Components.resize(id + 1);
     T *result = component.get();
-    m_Components.emplace(type, std::move(component));
+    m_Components[id] = std::move(component);
+    ++m_ComponentCount;
+    NotifySceneComponentChanged();
     return result;
   }
 
   template <typename T> T *GetComponent() noexcept {
     static_assert(std::is_base_of<Component, T>::value,
                   "ECS components must derive from Archura::Component");
-    const auto it = m_Components.find(std::type_index(typeid(T)));
-    return it == m_Components.end() ? nullptr
-                                    : static_cast<T *>(it->second.get());
+    const size_t id = Detail::ComponentTypeID<T>();
+    return id < m_Components.size() ? static_cast<T *>(m_Components[id].get())
+                                    : nullptr;
   }
 
   template <typename T> const T *GetComponent() const noexcept {
     static_assert(std::is_base_of<Component, T>::value,
                   "ECS components must derive from Archura::Component");
-    const auto it = m_Components.find(std::type_index(typeid(T)));
-    return it == m_Components.end()
-               ? nullptr
-               : static_cast<const T *>(it->second.get());
+    const size_t id = Detail::ComponentTypeID<T>();
+    return id < m_Components.size()
+               ? static_cast<const T *>(m_Components[id].get())
+               : nullptr;
   }
 
   template <typename T> bool HasComponent() const noexcept {
@@ -139,13 +155,21 @@ public:
   template <typename T> bool RemoveComponent() noexcept {
     static_assert(std::is_base_of<Component, T>::value,
                   "ECS components must derive from Archura::Component");
-    return m_Components.erase(std::type_index(typeid(T))) != 0;
+    const size_t id = Detail::ComponentTypeID<T>();
+    if (id >= m_Components.size() || !m_Components[id])
+      return false;
+    m_Components[id].reset();
+    --m_ComponentCount;
+    NotifySceneComponentChanged();
+    return true;
   }
 
 private:
   friend class Scene;
   bool IsAncestorOf(const Entity *candidate) const noexcept;
   void DetachHierarchy() noexcept;
+  void InvalidateWorldTransformCache() noexcept { m_CachedValid = false; }
+  void NotifySceneComponentChanged() noexcept;
 
   EntityHandle m_Handle;
   std::string m_PersistentID;
@@ -154,7 +178,19 @@ private:
   EntityOwnership m_Ownership = EntityOwnership::Authored;
   Entity *m_Parent = nullptr;
   std::vector<Entity *> m_Children;
-  std::unordered_map<std::type_index, std::unique_ptr<Component>> m_Components;
+  std::vector<std::unique_ptr<Component>> m_Components;
+  size_t m_ComponentCount = 0;
+
+  mutable bool m_CachedValid = false;
+  mutable bool m_CachedHasTransform = false;
+  mutable glm::vec3 m_CachedPosition{0.0f};
+  mutable glm::vec3 m_CachedRotation{0.0f};
+  mutable glm::vec3 m_CachedScale{1.0f};
+  mutable glm::mat4 m_CachedLocal{1.0f};
+  mutable glm::mat4 m_CachedWorld{1.0f};
+  mutable uint64_t m_CachedWorldVersion = 0;
+  mutable const Entity *m_CachedParent = nullptr;
+  mutable uint64_t m_CachedParentVersion = 0;
 };
 
 // Scene structural mutation and component access are deliberately main-thread
@@ -249,8 +285,14 @@ public:
   bool IsOwnerThread() const noexcept {
     return std::this_thread::get_id() == m_OwnerThread;
   }
+  uint64_t GetStructureVersion() const noexcept {
+    AssertOwnerThread();
+    return m_StructureVersion;
+  }
 
 private:
+  friend class Entity;
+  void BumpStructureVersion() noexcept { ++m_StructureVersion; }
   void AssertOwnerThread() const noexcept {
     assert(IsOwnerThread());
     if (!IsOwnerThread())
@@ -262,6 +304,7 @@ private:
 
   std::string m_Name;
   EntityID m_NextEntityID = 1;
+  uint64_t m_StructureVersion = 1;
   const std::thread::id m_OwnerThread;
   std::shared_ptr<Scene *> m_LifetimeToken = std::make_shared<Scene *>(this);
   std::vector<std::unique_ptr<Entity>> m_Entities;

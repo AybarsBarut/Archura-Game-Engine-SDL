@@ -1,6 +1,6 @@
 # ADR-0002: Graphics Backend Direction (OpenGL 4.x vs. Vulkan)
 
-- **Status:** Proposed (Awaiting Approval)
+- **Status:** Accepted (2026-11-27)
 - **Date:** 2026-11-27
 - **Scope:** `src/rendering/GraphicsAPI.h`, `src/rendering/GraphicsAPI.cpp`, `src/rendering/Renderer.cpp`, `src/game/RenderSystem.cpp`, `src/launcher/Launcher.cpp`
 
