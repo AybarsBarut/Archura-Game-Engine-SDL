@@ -79,3 +79,30 @@ Synthetic callback scheduling overhead over 131,072 frames (2,048 batches x 64 f
 | 120 | 131,072 | 139,810 | 0 | 0.009375 | 0.0109375 | 0.0109375 |
 | 144 | 131,072 | 116,508 | 0 | 0.0078125 | 0.009375 | 0.009375 |
 | 240 | 131,072 | 69,905 | 0 | 0.0078125 | 0.009375 | 0.009375 |
+
+## Phase 2 Before / After Comparison (2026-11-27)
+
+Measured on the same machine (`12th Gen Intel(R) Core(TM) i7-12700H`, Windows x64, MSVC 19.44 Release) across each Phase 2 performance commit:
+
+- **Baseline (`5073a98`):** `unordered_map<type_index, ...>` components, uncached recursive `GetWorldTransform()`, full `BuildProxies()` rebuild + `std::sort` per substep, `Scene::GetEntity()` lookups in SAP, `unordered_map` contacts.
+- **WU4 (`c80bd3b`):** O(1) compile-time component ID vector + cached `Entity::GetWorldTransform()`.
+- **WU5 (`ce1deb8`):** Persistent SAP `m_Proxies` with direct component pointers, temporal-coherence insertion sort, Y/Z early-out, flat sorted contact store, and per-phase `StepProfile`.
+- **WU6 (`607560d`):** Added `BoxCollider::layer` / `mask` filtering in broadphase/queries.
+
+### Physics Step Mean & Tail Latency (`ArchuraPhysicsBenchmark` Release)
+
+| Scenario | Baseline Mean (`5073a98`) | After WU4 (`c80bd3b`) | After WU5 (`ce1deb8`) | After WU6 (`607560d`) | Baseline P99 | Final P99 (`607560d`) | Total Mean Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `grid_1k` (N=1,000) | 1.1651 ms | 0.4777 ms | 0.1097 ms | 0.1273 ms | 1.9919 ms | 0.3060 ms | 9.15x |
+| `grid_10k` (N=10,000) | 42.6551 ms | 20.9469 ms | 4.7129 ms | 3.2696 ms | 45.0795 ms | 6.4760 ms | 13.05x |
+| `grid_50k` (N=50,000) | 522.1010 ms | 697.2914 ms | 55.7004 ms | 31.5638 ms | 549.6238 ms | 36.0324 ms | 16.54x |
+| `dense_1k` (N=1,000, 180 contacts) | 2.3182 ms | 3.0369 ms | 0.2502 ms | 0.2779 ms | 2.9858 ms | 0.4701 ms | 8.34x |
+
+### Final Last-Step Phase Breakdown (`607560d`)
+
+| Scenario | `integrate_ms` | `broadphase_ms` | `narrow_solver_ms` | `dispatch_ms` | `candidates` | `contacts_end` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `grid_1k` | 0.0075 | 0.0617 | 0.0239 | 0.0000 | 0 | 0 |
+| `grid_10k` | 0.1854 | 1.5857 | 1.0209 | 0.0006 | 0 | 0 |
+| `grid_50k` | 0.9749 | 10.3427 | 13.5684 | 0.0011 | 0 | 0 |
+| `dense_1k` | 0.0269 | 0.0594 | 0.1195 | 0.0057 | 344 | 180 |

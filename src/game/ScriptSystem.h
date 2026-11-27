@@ -28,6 +28,7 @@ namespace Archura {
         Scene* m_Scene = nullptr;
         bool m_RuntimeActive = false;
         std::unordered_set<uint64_t> m_ActiveScriptEntities;
+        std::unordered_set<uint64_t> m_SeenScratch;
     };
 
 } // namespace Archura

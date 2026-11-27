@@ -21,6 +21,7 @@ namespace Archura {
         DevConsole::Get().Log("Script System Initialized (Mono)");
 
         m_ActiveScriptEntities.clear();
+        m_SeenScratch.clear();
         if (!m_Scene) return;
         m_Scene->ForEachEntity([this](Entity& entity) {
             if (!entity.HasComponent<ScriptComponent>()) return;
@@ -40,6 +41,7 @@ namespace Archura {
             ScriptEngine::OnDestroyEntity(EntityHandle::FromValue(handle));
         }
         m_ActiveScriptEntities.clear();
+        m_SeenScratch.clear();
         if (m_RuntimeActive) {
             ScriptEngine::OnRuntimeStop();
             m_RuntimeActive = false;
@@ -49,8 +51,8 @@ namespace Archura {
     void ScriptSystem::Update(float deltaTime) {
         if (!m_Scene || !m_RuntimeActive) return;
 
-        std::unordered_set<uint64_t> seen;
-        m_Scene->ForEachEntity([this, deltaTime, &seen](Entity& entity) {
+        m_SeenScratch.clear();
+        m_Scene->ForEachEntity([this, deltaTime](Entity& entity) {
             if (!entity.HasComponent<ScriptComponent>()) return;
             const uint64_t handle = entity.GetHandle().Value();
             if (m_ActiveScriptEntities.find(handle) ==
@@ -60,32 +62,33 @@ namespace Archura {
             if (m_ActiveScriptEntities.find(handle) ==
                 m_ActiveScriptEntities.end())
                 return;
-            seen.insert(handle);
+            m_SeenScratch.insert(handle);
 
             Entity* current = m_Scene->GetEntity(EntityHandle::FromValue(handle));
             if (!current || !current->HasComponent<ScriptComponent>()) {
-                seen.erase(handle);
+                m_SeenScratch.erase(handle);
                 ScriptEngine::OnDestroyEntity(EntityHandle::FromValue(handle));
                 return;
             }
             if (!ScriptEngine::OnUpdateEntity(*current, deltaTime)) {
-                seen.erase(handle);
+                m_SeenScratch.erase(handle);
                 ScriptEngine::OnDestroyEntity(EntityHandle::FromValue(handle));
                 return;
             }
 
             current = m_Scene->GetEntity(EntityHandle::FromValue(handle));
             if (!current || !current->HasComponent<ScriptComponent>()) {
-                seen.erase(handle);
+                m_SeenScratch.erase(handle);
                 ScriptEngine::OnDestroyEntity(EntityHandle::FromValue(handle));
             }
         });
 
         for (const uint64_t handle : m_ActiveScriptEntities) {
-            if (seen.find(handle) == seen.end())
+            if (m_SeenScratch.find(handle) == m_SeenScratch.end())
                 ScriptEngine::OnDestroyEntity(EntityHandle::FromValue(handle));
         }
-        m_ActiveScriptEntities = std::move(seen);
+        m_ActiveScriptEntities.swap(m_SeenScratch);
+        m_SeenScratch.clear();
     }
 
     void ScriptSystem::Shutdown() {

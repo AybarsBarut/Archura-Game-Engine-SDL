@@ -213,6 +213,46 @@ void TestInitializationFailure() {
   Check(completed == 1, "initialization can restart after partial failure");
   Archura::JobSystem::Shutdown();
 }
+
+void TestChunkedDispatch() {
+  Archura::JobSystem::Init();
+  {
+    constexpr uint32_t kCount = 1000;
+    constexpr uint32_t kGroup = 64;
+    std::vector<std::atomic<int>> counts(kCount);
+    for (auto& c : counts) c.store(0, std::memory_order_relaxed);
+    std::atomic<bool> groupMismatch{false};
+
+    Archura::JobSystem::Dispatch(kCount, kGroup, [&](Archura::JobSystem::JobDispatchArgs args) {
+      if (args.jobIndex >= kCount || args.groupIndex != args.jobIndex / kGroup) {
+        groupMismatch.store(true, std::memory_order_relaxed);
+        return;
+      }
+      counts[args.jobIndex].fetch_add(1, std::memory_order_relaxed);
+    });
+    Archura::JobSystem::Wait();
+
+    Check(!groupMismatch.load(), "chunked dispatch passes matching groupIndex");
+    for (uint32_t i = 0; i < kCount; ++i) {
+      Check(counts[i].load() == 1, "chunked dispatch executes every index exactly once");
+      if (counts[i].load() != 1) break;
+    }
+  }
+  {
+    std::atomic<int> count{0};
+    Archura::JobSystem::Dispatch(1, 16, [&](Archura::JobSystem::JobDispatchArgs args) {
+      if (args.jobIndex == 0 && args.groupIndex == 0) ++count;
+    });
+    Archura::JobSystem::Dispatch(10, 100, [&](Archura::JobSystem::JobDispatchArgs args) {
+      if (args.groupIndex == 0) ++count;
+    });
+    Archura::JobSystem::Dispatch(0, 16, [&](Archura::JobSystem::JobDispatchArgs) { ++count; });
+    Archura::JobSystem::Dispatch(16, 0, [&](Archura::JobSystem::JobDispatchArgs) { ++count; });
+    Archura::JobSystem::Wait();
+    Check(count.load() == 11, "edge-case chunked dispatches handle single, oversized, and zero counts");
+  }
+  Archura::JobSystem::Shutdown();
+}
 } // namespace
 
 namespace Archura::JobSystemTest {
@@ -230,6 +270,9 @@ int main(int argc, char** argv) {
   if (mode == "enqueue-failure") TestEnqueueFailure();
   else if (mode == "worker-copy") TestWorkerDoesNotCopy();
   else if (mode == "init-failure") TestInitializationFailure();
-  else TestLifecycle();
+  else {
+    TestLifecycle();
+    TestChunkedDispatch();
+  }
   return failures == 0 ? 0 : 1;
 }

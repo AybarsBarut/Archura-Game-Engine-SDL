@@ -1,4 +1,5 @@
 #include "JobSystem.h"
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -87,18 +88,19 @@ void JobSystem::Execute(const JobSystem::Job& job) {
 }
 
 void JobSystem::Dispatch(uint32_t jobCount, uint32_t groupSize, const std::function<void(JobSystem::JobDispatchArgs)>& job) {
-    if (jobCount == 0 || groupSize == 0) return;
+    if (jobCount == 0 || groupSize == 0 || !job) return;
 
-    // TODO: Implement proper chunking for caching efficiency
-    // Currently dispatching 1 job per index for simplicity
-    
-    for (uint32_t i = 0; i < jobCount; ++i) {
-         // Copy args by value to lambda
-        Execute([i, groupSize, job]() {
-            JobSystem::JobDispatchArgs args;
-            args.jobIndex = i;
-            args.groupIndex = i / groupSize;
-            job(args);
+    const uint32_t groupCount = (jobCount + groupSize - 1) / groupSize;
+    for (uint32_t groupIndex = 0; groupIndex < groupCount; ++groupIndex) {
+        const uint32_t start = groupIndex * groupSize;
+        const uint32_t end = (std::min)(start + groupSize, jobCount);
+        Execute([start, end, groupIndex, job]() {
+            for (uint32_t i = start; i < end; ++i) {
+                JobSystem::JobDispatchArgs args;
+                args.jobIndex = i;
+                args.groupIndex = groupIndex;
+                job(args);
+            }
         });
     }
 }
