@@ -341,3 +341,22 @@ PASS; full36/36 CTest each30.41s/24.36s. Physics.Grab0.17s/0.07s, real controlle
 checks in PlayStopLifecycle0.06s/0.06s. Native OpenGL, package, network two-client
 and previous physics/decal/interpolation checks remain green. Independent review
 found no remaining actionable issue after the trigger/scene-binding edge fixes.
+
+
+## Source Verification Sync (2026-11-27)
+
+Direct verification against `main` (commit `c979d0a`) confirmed the following changes relative to earlier roadmap/audit claims:
+
+### Verified Already Resolved
+- **`MemoryTracker` Release overhead:** `src/core/memory/MemoryTracker.h` compiles all tracking methods to inline no-ops when `ARCHURA_DEBUG` is not defined (verified via `ArchuraAllocatorBenchmark` Release).
+- **Networking transport independence from `SDL_net` runtime calls:** `src/network/NativeSocket.cpp` and `src/network/AsyncResolver.cpp` implement Winsock and POSIX sockets directly (`ARCHURA_HAS_SDL_NET=1` enables native transport in `ARCHURA_HEADLESS_ONLY=ON` without `SDL2_net`).
+- **Editor split & expanded Undo/Redo:** `Editor.cpp` was split across `EditorInspector.cpp`, `EditorHistory.cpp`, `EditorSceneIO.cpp`, and `EditorProjectIO.cpp` (`f799031`), with hierarchy, component, material, texture, weapon, and skybox undo history (`5ef5961`).
+- **Graphics API selection behavior:** `GraphicsAPI::Vulkan` exists as a preference/CLI option (`src/rendering/GraphicsAPI.cpp`), `ARCHURA_HAS_VULKAN_BACKEND` is undefined, and `--graphics=vulkan --no-graphics-fallback` fails explicitly (`Archura.Startup.UnsupportedBackend`).
+- **Contract suite scale:** `windows-contracts` registers and passes 48 tests in Debug and Release; `ARCHURA_HEADLESS_ONLY=ON` registers and passes 40 tests in Debug and Release.
+
+### Verified Still Open
+- **WS-1 (P0):** TCP-only transport, `std::random_device`-based `NewSessionToken()`, no password/RCON auth, no delta snapshot or client prediction/reconciliation, no vertical or player-player authoritative collision.
+- **WS-2 (P1):** `PhysicsSystem` rebuilds/sorts all proxies per substep, calls uncached `GetWorldTransform()` and `Entity::GetComponent<>` per pair, uses `unordered_map` contacts, lacks layers/masks/sleeping/warm-start/OBB/capsule, and runs at 60 Hz inside the 128 Hz application loop. Baseline recorded in `docs/PERFORMANCE.md` (1k: 1.1651 ms, 10k: 42.6551 ms, 50k: 522.1010 ms).
+- **WS-3 (P1):** `Entity::GetComponent<>` uses `std::unordered_map<std::type_index, ...>`; `ComponentStorage<Transform>` SoA is not wired into `RenderSystem`/`PhysicsSystem`; `JobSystem` is unused outside tests and `Dispatch` spawns one job per index; `ScriptSystem::Update` allocates an `unordered_set` per tick.
+- **WS-4 (P1):** `RenderSystem` rebuilds batches per frame, lacks 6-plane frustum culling, GPU timer queries, async asset decode, and cascaded shadow maps.
+- **WS-5/6/7/8:** Dual audio backends (OpenAL OFF by default), ~500 MB Mono staging in packaging, `RuntimeUI.h` without backend, and `ScriptGlue` hardening/domain-leak tests remain open.
