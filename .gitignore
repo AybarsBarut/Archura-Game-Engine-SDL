@@ -53,6 +53,8 @@ compile_commands.json
 __pycache__/
 *.pyc
 !docs/ARCHITECTURE.md
+!docs/PERFORMANCE.md
+!docs/adr/*.md
 !docs/archive/*.md
 !docs/releases/*.md
 
