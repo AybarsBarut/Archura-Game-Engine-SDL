@@ -851,6 +851,67 @@ void TestPersistentProxyCacheDynamicMutations() {
     CHECK(std::isfinite(profile.dispatchMs) && profile.dispatchMs >= 0.0);
     (void)floor;
 }
+
+void TestCollisionLayersAndMasks() {
+    Archura::Scene scene("layers");
+    auto* floor = AddBox(scene, "floor", {0.0f, -1.0f, 0.0f}, {20.0f, 2.0f, 20.0f});
+    floor->GetComponent<Archura::BoxCollider>()->layer = 1u;
+    floor->GetComponent<Archura::BoxCollider>()->mask = 1u;
+
+    // Layer 2 passes through layer 1 floor.
+    auto* ghost = AddBox(scene, "ghost", {0.0f, 0.2f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    ghost->GetComponent<Archura::BoxCollider>()->layer = 2u;
+    ghost->GetComponent<Archura::BoxCollider>()->mask = 2u;
+    ghost->GetComponent<Archura::RigidBody>()->velocity = {0.0f, -2.0f, 0.0f};
+
+    // Layer 1 with asymmetric mask (floor masks 1 only, asym masks 1, floor doesn't mask 4 -> no collide).
+    auto* asym = AddBox(scene, "asym", {3.0f, 0.2f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    asym->GetComponent<Archura::BoxCollider>()->layer = 4u;
+    asym->GetComponent<Archura::BoxCollider>()->mask = 1u;
+    asym->GetComponent<Archura::RigidBody>()->velocity = {0.0f, -2.0f, 0.0f};
+
+    // Matching layer 1 solid collides with floor.
+    auto* solid = AddBox(scene, "solid", {-3.0f, 0.2f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    solid->GetComponent<Archura::BoxCollider>()->layer = 1u;
+    solid->GetComponent<Archura::BoxCollider>()->mask = 1u;
+    solid->GetComponent<Archura::RigidBody>()->velocity = {0.0f, -2.0f, 0.0f};
+
+    // Trigger on layer 8 does not fire against layer 2.
+    auto* trig = AddBox(scene, "trig", {0.0f, 0.2f, 0.0f}, {2.0f, 2.0f, 2.0f});
+    trig->GetComponent<Archura::BoxCollider>()->isTrigger = true;
+    trig->GetComponent<Archura::BoxCollider>()->layer = 8u;
+    trig->GetComponent<Archura::BoxCollider>()->mask = 1u;
+
+    Archura::PhysicsSystem physics;
+    physics.Init(&scene);
+    int ghostHits = 0;
+    int solidHits = 0;
+    physics.SetOnCollisionEnter([&](const Archura::CollisionEvent& e) {
+        if (e.entityA == ghost->GetHandle() || e.entityB == ghost->GetHandle()) ++ghostHits;
+        if (e.entityA == solid->GetHandle() || e.entityB == solid->GetHandle()) ++solidHits;
+    });
+
+    for (int i = 0; i < 10; ++i) {
+        physics.Update(1.0f / 60.0f);
+    }
+
+    CHECK(ghostHits == 0);
+    CHECK(solidHits == 1);
+    CHECK(ghost->GetComponent<Archura::Transform>()->position.y < 0.0f);
+    CHECK(asym->GetComponent<Archura::Transform>()->position.y < 0.0f);
+    CHECK(solid->GetComponent<Archura::Transform>()->position.y >= 0.45f);
+
+    // SweepSphere respects QueryFilter::layerMask.
+    Archura::PhysicsSystem::ShapeCastHit hit;
+    Archura::PhysicsSystem::QueryFilter filterLayer2;
+    filterLayer2.layerMask = 2u;
+    CHECK(physics.SweepSphere({0.0f, 3.0f, 0.0f}, {0.0f, -6.0f, 0.0f}, 0.25f, hit, filterLayer2));
+    CHECK(hit.entity == ghost->GetHandle());
+
+    Archura::PhysicsSystem::QueryFilter filterLayer16;
+    filterLayer16.layerMask = 16u;
+    CHECK(!physics.SweepSphere({0.0f, 3.0f, 0.0f}, {0.0f, -6.0f, 0.0f}, 0.25f, hit, filterLayer16));
+}
 } // namespace
 
 int main() {
@@ -882,6 +943,7 @@ int main() {
     TestCharacterPushMassAndOptOut();
     TestDeterminismBitExact();
     TestPersistentProxyCacheDynamicMutations();
+    TestCollisionLayersAndMasks();
     if (gFailures != 0) {
         std::cerr << gFailures << " physics test(s) failed\n";
         return 1;

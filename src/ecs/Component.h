@@ -84,6 +84,8 @@ struct BoxCollider : public Component {
     bool isTrigger = false;
     Shape shape = Shape::Box;
     float radius = 0.5f; // Sphere local radius; largest world scale keeps a sphere.
+    std::uint32_t layer = 1u;         // Bitmask of this collider's collision layer(s)
+    std::uint32_t mask = 0xFFFFFFFFu; // Bitmask of layers this collider interacts with
 };
 
 /**

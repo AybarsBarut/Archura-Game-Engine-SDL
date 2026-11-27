@@ -578,6 +578,8 @@ void PhysicsSystem::UpdateProxies() {
                 transform,
                 bounds,
                 InverseMass(body),
+                collider->layer,
+                collider->mask,
                 collider->isTrigger
             });
         }
@@ -597,6 +599,8 @@ void PhysicsSystem::UpdateProxies() {
         }
         proxy.bounds = bounds;
         proxy.invMass = InverseMass(proxy.body);
+        proxy.layer = proxy.collider->layer;
+        proxy.mask = proxy.collider->mask;
         proxy.trigger = proxy.collider->isTrigger;
         m_Proxies[write++] = proxy;
     }
@@ -651,6 +655,7 @@ void PhysicsSystem::DetectAndResolve() {
             const float invB = proxyB.invMass;
             const bool trigger = proxyA.trigger || proxyB.trigger;
             if (!trigger && invA + invB <= 0.0f) continue;
+            if ((proxyA.layer & proxyB.mask) == 0u || (proxyB.layer & proxyA.mask) == 0u) continue;
 
             if (proxyA.bounds.max.y < proxyB.bounds.min.y ||
                 proxyA.bounds.min.y > proxyB.bounds.max.y ||
@@ -1069,6 +1074,7 @@ bool PhysicsSystem::SweepSphere(const glm::vec3& origin,
         if (handle == filter.ignoredA || handle == filter.ignoredB) continue;
         const auto* collider = entityPtr->GetComponent<BoxCollider>();
         if (!collider || (collider->isTrigger && !filter.includeTriggers)) continue;
+        if ((collider->layer & filter.layerMask) == 0u) continue;
         if (collider->shape == BoxCollider::Shape::Sphere) {
             glm::vec3 center, normal; float radius, time;
             if (WorldSphere(*entityPtr,*collider,center,radius) &&

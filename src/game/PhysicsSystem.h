@@ -39,6 +39,7 @@ public:
         EntityHandle ignoredA{};
         EntityHandle ignoredB{};
         bool includeTriggers = false;
+        std::uint32_t layerMask = 0xFFFFFFFFu;
     };
     struct ShapeCastHit {
         EntityHandle entity{};
@@ -140,6 +141,8 @@ private:
         Transform* transform = nullptr;
         AABB bounds{};
         float invMass = 0.0f;
+        std::uint32_t layer = 1u;
+        std::uint32_t mask = 0xFFFFFFFFu;
         bool trigger = false;
     };
     struct Pair {
