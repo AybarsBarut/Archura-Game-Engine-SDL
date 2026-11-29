@@ -194,7 +194,7 @@ void TestNoBackendConnectAndDisconnectAreTruthful() {
           "post-shutdown status omitted actual peer count");
 }
 
-void TestInertNetworkVariablesAreNotRegistered() {
+std::string ReadConsoleCommandsSource() {
 #if !defined(ARCHURA_SOURCE_DIR)
 #error ARCHURA_SOURCE_DIR must identify the source tree for this contract test
 #endif
@@ -202,14 +202,28 @@ void TestInertNetworkVariablesAreNotRegistered() {
       std::string(ARCHURA_SOURCE_DIR) + "/src/game/FPSConsoleCommands.cpp";
   std::ifstream source(path, std::ios::in | std::ios::binary);
   Require(static_cast<bool>(source), "could not inspect console command source");
-  const std::string contents((std::istreambuf_iterator<char>(source)),
-                             std::istreambuf_iterator<char>());
+  return std::string((std::istreambuf_iterator<char>(source)),
+                     std::istreambuf_iterator<char>());
+}
+
+void TestInertNetworkVariablesAreNotRegistered() {
+  const std::string contents = ReadConsoleCommandsSource();
   const char* inertVariables[] = {
       "net_lerp", "net_lag_compensate", "cl_predict_correct",
       "net_stats_display"};
   for (const char* variable : inertVariables)
     Require(contents.find(variable) == std::string::npos,
             "inert network variable registration returned");
+}
+
+void TestNoFabricatedMapsInConsoleCommands() {
+  const std::string contents = ReadConsoleCommandsSource();
+  const char* fabricatedMaps[] = {
+      "de_mirage", "de_inferno", "de_cache", "de_dust2",
+      "de_train",  "de_nuke",    "de_ancient"};
+  for (const char* mapName : fabricatedMaps)
+    Require(contents.find(mapName) == std::string::npos,
+            "fabricated CS map name returned in FPSConsoleCommands.cpp");
 }
 
 } // namespace
@@ -221,6 +235,7 @@ int main() {
     TestExactStatsFormatting();
     TestNoBackendConnectAndDisconnectAreTruthful();
     TestInertNetworkVariablesAreNotRegistered();
+    TestNoFabricatedMapsInConsoleCommands();
     std::cout << "Network console tests passed\n";
     return 0;
   } catch (const std::exception& exception) {

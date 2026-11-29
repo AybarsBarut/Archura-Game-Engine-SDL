@@ -3,14 +3,19 @@
 #include "../core/DeveloperConsole.h"
 #include "../core/Application.h"
 #include "../core/FrameTelemetry.h"
+#include "../core/GameSaveManager.h"
 #include "../ecs/Entity.h"
 #include "../ecs/Component.h"
 #include "../game/FPSController.h"
 #include "../game/RenderSystem.h"
 #include "../network/NetworkConsole.h"
 #include "../network/NetworkManager.h"
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <vector>
 #include <cstdlib>
 
@@ -398,17 +403,54 @@ namespace Archura {
 
         console.RegisterCommand(std::make_shared<ConsoleCommand>(
             "maplist",
-            "List all available maps",
+            "List available scenes",
             [](const std::vector<std::string>& args) {
-                std::cout << "\n=== Available Maps ===\n";
-                std::cout << "de_mirage\n";
-                std::cout << "de_inferno\n";
-                std::cout << "de_cache\n";
-                std::cout << "de_dust2\n";
-                std::cout << "de_train\n";
-                std::cout << "de_nuke\n";
-                std::cout << "de_ancient\n";
-                std::cout << "=======================\n\n";
+                std::cout << "\n=== Available Scenes ===\n";
+                if (auto* app = Application::TryGet()) {
+                    if (const Scene* scene = app->GetScene()) {
+                        std::cout << "Active: " << scene->GetName() << " ("
+                                  << scene->GetEntities().size()
+                                  << " entities)\n";
+                    }
+                }
+
+                std::set<std::string> gameprojFiles;
+                for (const char* dirName : {".", "scenes"}) {
+                    std::error_code ec;
+                    const std::filesystem::path dir(dirName);
+                    if (!std::filesystem::is_directory(dir, ec) || ec) continue;
+                    for (std::filesystem::directory_iterator it(dir, ec), end;
+                         !ec && it != end; it.increment(ec)) {
+                        if (!it->is_regular_file(ec) || ec) continue;
+                        std::string ext = it->path().extension().string();
+                        std::transform(ext.begin(), ext.end(), ext.begin(),
+                                       [](unsigned char ch) {
+                                           return static_cast<char>(std::tolower(ch));
+                                       });
+                        if (ext == ".gameproj") {
+                            gameprojFiles.insert(
+                                it->path().lexically_normal().generic_string());
+                        }
+                    }
+                }
+
+                for (const auto& file : gameprojFiles) {
+                    std::cout << "[gameproj] " << file << '\n';
+                }
+
+                auto& saveManager = GameSaveManager::Get();
+                saveManager.RefreshProjects();
+                const auto& savedScenes = saveManager.GetProjects();
+                for (const auto& saved : savedScenes) {
+                    std::cout << "[scene] " << saved.name << " ("
+                              << saved.filePath << ", " << saved.entityCount
+                              << " entities)\n";
+                }
+
+                if (gameprojFiles.empty() && savedScenes.empty()) {
+                    std::cout << "No saved scene files found (saves/*.scene or *.gameproj).\n";
+                }
+                std::cout << "========================\n\n";
             }
         ));
 

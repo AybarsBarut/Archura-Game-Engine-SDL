@@ -282,6 +282,8 @@ public:
     return m_Entities;
   }
 
+  const std::string &GetName() const noexcept { return m_Name; }
+
   bool IsOwnerThread() const noexcept {
     return std::this_thread::get_id() == m_OwnerThread;
   }
